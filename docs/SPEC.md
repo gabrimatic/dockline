@@ -35,7 +35,7 @@ Window previews for the macOS Dock and a window switcher, in Liquid Glass. Free,
 10. It sits on the Dock's inner side (read from the Dock's own setting), centered on the icon, fully on screen, sized after layout, and covers the Dock's name label. It follows a magnified icon until it rests, glides from one icon to the next, and fades out when it goes. It takes no focus. Cards wrap to the screen's width, follow each window's shape, and shrink together until all of them fit. A refresh never moves the panel.
 11. A card with no picture shows the app's icon and the window's title. It is never empty and never a stretched thumbnail.
 12. Click brings that one window forward and closes the panel; the app's other windows stay where they are. Hover shows Close, Minimize (Restore for a minimized window) and Full Screen. The header has the number of windows, Hide and Quit. An app with no windows offers Open.
-13. Windows on screen refresh every 800 ms while their cards are up. A click anywhere else closes the panel.
+13. Windows on screen refresh every 800 ms while their cards are up and input arrived in the last 20 seconds. A window that is gone is not asked again. A click anywhere else, or the app quitting, closes the panel.
 
 ## Switcher
 

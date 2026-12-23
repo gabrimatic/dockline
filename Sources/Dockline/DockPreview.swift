@@ -18,6 +18,7 @@ final class DockPreview {
     private var clickMonitor: Any?
     private var fading: Task<Void, Never>?
     private var settling: Task<Void, Never>?
+    private var termination: NSObjectProtocol?
     private(set) var isVisible = false
     /// A picture this old is taken again while its card is on screen.
     static let liveEvery: Duration = .milliseconds(800)
@@ -27,7 +28,16 @@ final class DockPreview {
     static let gap: CGFloat = -6
     static let switchDelay = 0.13
 
-    init(settings: AppSettings) { self.settings = settings }
+    init(settings: AppSettings) {
+        self.settings = settings
+        // The app under the panel quit, from the panel or on its own: there is nothing left to show.
+        termination = NSWorkspace.shared.notificationCenter.addObserver(forName: NSWorkspace.didTerminateApplicationNotification, object: nil, queue: .main) { [weak self] note in
+            let pid = (note.userInfo?[NSWorkspace.applicationUserInfoKey] as? NSRunningApplication)?.processIdentifier
+            MainActor.assumeIsolated {
+                if let self, self.isVisible, pid == self.model.subject { self.hide() }
+            }
+        }
+    }
 
     /// The Dock's selection moved.
     func hover(_ item: DockItem?) {
@@ -175,10 +185,19 @@ final class DockPreview {
         let live = windows.filter { !$0.parked && !$0.minimized && !$0.elsewhere }
         guard !live.isEmpty else { return }
         liveTask = Task { [weak self] in
-            while !Task.isCancelled {
-                for window in live {
-                    guard !Task.isCancelled else { return }
-                    if await Keeper.shared.keep(window), let image = Keeper.shared.picture(window.id) { self?.model.update(window.id, image: image) }
+            var live = live
+            while !Task.isCancelled, !live.isEmpty {
+                // Nobody has touched the Mac for a while: the pictures up are still right.
+                if CGEventSource.secondsSinceLastEventType(.combinedSessionState, eventType: CGEventType(rawValue: ~0)!) < FrontWatcher.idle {
+                    for window in live {
+                        guard !Task.isCancelled else { return }
+                        if await Keeper.shared.keep(window), let image = Keeper.shared.picture(window.id) {
+                            self?.model.update(window.id, image: image)
+                        } else {
+                            // Closed, or out of reach: asking again every moment would only cost.
+                            live.removeAll { $0.id == window.id }
+                        }
+                    }
                 }
                 try? await Task.sleep(for: Self.liveEvery)
             }
