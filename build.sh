@@ -9,7 +9,7 @@ TARGET=arm64-apple-macos26.0
 FRAMEWORKS=(-framework AppKit -framework SwiftUI -framework ServiceManagement -framework Carbon
   -framework ApplicationServices -framework ScreenCaptureKit
   -framework AppIntents)
-LIB_SOURCES=(${(f)"$(ls Sources/Dockline/*.swift | grep -v '/main.swift$')"} Sources/Shared/*.swift)
+SOURCES=(Sources/Dockline/*.swift Sources/Kit/*.swift Sources/Shared/*.swift)
 APP_FLAGS=(-D DOCKLINE_APP)
 
 APP=build/Dockline.app
@@ -34,9 +34,9 @@ intents_metadata() { # <module> <binary> <output dir> <sources...>
 }
 CONST_FLAGS=(-Xfrontend -const-gather-protocols-file -Xfrontend "${PWD}/scripts/appintents-protocols.json")
 
-swiftc -O -wmo -swift-version 6 -target $TARGET -module-name Dockline $APP_FLAGS $FRAMEWORKS Sources/Dockline/*.swift Sources/Shared/*.swift \
+swiftc -O -wmo -swift-version 6 -target $TARGET -module-name Dockline $APP_FLAGS $FRAMEWORKS $SOURCES \
   -o "$APP/Contents/MacOS/Dockline" -emit-const-values-path build/meta/Dockline.swiftconstvalues $CONST_FLAGS
-intents_metadata Dockline "$APP/Contents/MacOS/Dockline" "$APP/Contents/Resources" Sources/Dockline/*.swift Sources/Shared/*.swift
+intents_metadata Dockline "$APP/Contents/MacOS/Dockline" "$APP/Contents/Resources" $SOURCES
 
 # The Control Center control: a sandboxed WidgetKit extension inside the app.
 swiftc -O -wmo -swift-version 6 -target $TARGET -module-name DocklineControls -parse-as-library -application-extension \
@@ -54,7 +54,7 @@ cp Resources/Info.plist "$APP/Contents/Info.plist"
 # The icon tool compiles with the app's own mark, so the icon and the menu bar image are one drawing.
 # It writes an Icon Composer document, and actool turns that into Assets.car and AppIcon.icns. actool needs
 # absolute paths: its helper process keeps the working directory of whichever run started it.
-swiftc -parse-as-library -target $TARGET Sources/Dockline/BrandMark.swift scripts/make-icon.swift -o build/make-icon
+swiftc -parse-as-library -target $TARGET Sources/Kit/Mark.swift Sources/Dockline/BrandMark.swift scripts/make-icon.swift -o build/make-icon
 build/make-icon build/AppIcon.icon
 xcrun actool "$PWD/build/AppIcon.icon" --compile "$PWD/$APP/Contents/Resources" --output-format human-readable-text --warnings --errors \
   --output-partial-info-plist "$PWD/build/icon-info.plist" --app-icon AppIcon --include-all-app-icons --enable-on-demand-resources NO \

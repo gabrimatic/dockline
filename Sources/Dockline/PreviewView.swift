@@ -19,11 +19,11 @@ private struct Surface<S: InsettableShape>: ViewModifier {
     func body(content: Content) -> some View {
         if model.reduceTransparency {
             content
-                .background(shape.fill(Theme.ground))
-                .overlay(shape.strokeBorder(Theme.hairline, lineWidth: 1))
+                .background(shape.fill(Look.ground))
+                .overlay(shape.strokeBorder(Look.hairline, lineWidth: 1))
         } else {
             content
-                .overlay { if model.increaseContrast { shape.strokeBorder(Theme.text.opacity(0.7), lineWidth: 1.5) } }
+                .overlay { if model.increaseContrast { shape.strokeBorder(Look.text.opacity(0.7), lineWidth: 1.5) } }
                 .glassEffect(.regular, in: shape)
         }
     }
@@ -35,27 +35,41 @@ struct PreviewRoot: View {
     static let padding: CGFloat = 12
     static let radius: CGFloat = 26
 
+    private var anchor: UnitPoint {
+        switch model.edge {
+        case .bottom: .bottom
+        case .left: .leading
+        case .right: .trailing
+        case .center: .center
+        }
+    }
+
     var body: some View {
-        VStack(alignment: .leading, spacing: 10) {
+        VStack(alignment: model.mode == .dock ? .leading : .center, spacing: 10) {
             if model.mode == .dock { header }
             if model.rows.isEmpty {
                 empty
             } else {
                 ForEach(Array(model.rows.enumerated()), id: \.offset) { _, row in
-                    HStack(alignment: .top, spacing: 12) {
+                    HStack(alignment: .top, spacing: PreviewModel.spacing) {
                         ForEach(row) { card in
                             CardView(card: card, model: model, handlers: handlers)
+                                .transition(.opacity.combined(with: .scale(scale: model.reduceMotion ? 1 : 0.9)))
                         }
                     }
                 }
             }
         }
+        .id(model.subject)
+        .transition(.opacity)
         .padding(14)
         .modifier(Surface(shape: RoundedRectangle(cornerRadius: Self.radius, style: .continuous), model: model))
         .padding(Self.padding)
-        .scaleEffect(model.appeared || model.reduceMotion ? 1 : 0.94, anchor: model.placedBelow ? .top : .bottom)
+        .scaleEffect(model.appeared || model.reduceMotion ? 1 : 0.92, anchor: anchor)
         .opacity(model.appeared ? 1 : 0)
         .fixedSize()
+        .accessibilityElement(children: .contain)
+        .accessibilityLabel(model.mode == .dock ? "\(model.appName) windows" : "Window switcher")
     }
 
     private var header: some View {
@@ -63,23 +77,23 @@ struct PreviewRoot: View {
             if let icon = model.appIcon {
                 Image(nsImage: icon).resizable().frame(width: 20, height: 20).accessibilityHidden(true)
             }
-            Text(model.appName).font(Typeface.font(13, .medium)).foregroundStyle(Theme.text).lineLimit(1)
+            Text(model.appName).font(Look.font(13, .medium)).foregroundStyle(Look.text).lineLimit(1)
+            if model.cards.count > 1 {
+                Text("\(model.cards.count)").font(Look.font(12)).foregroundStyle(Look.secondary)
+                    .accessibilityLabel("\(model.cards.count) windows")
+            }
             Spacer(minLength: 24)
-            HeaderButton(symbol: "eye.slash", label: "Hide", action: handlers.hideApp)
-            HeaderButton(symbol: "xmark.circle", label: "Quit", action: handlers.quitApp)
+            HeaderButton(symbol: "eye.slash", label: "Hide \(model.appName)", action: handlers.hideApp)
+            HeaderButton(symbol: "power", label: "Quit \(model.appName)", action: handlers.quitApp)
         }
         .padding(.horizontal, 2)
     }
 
     private var empty: some View {
         HStack(spacing: 12) {
-            Text("No open windows").font(Typeface.font(13)).foregroundStyle(Theme.secondary)
+            Text("No open windows").font(Look.font(13)).foregroundStyle(Look.secondary)
             Spacer(minLength: 16)
-            Button(action: handlers.openApp) {
-                Text("Open").font(Typeface.font(12, .medium)).padding(.horizontal, 12).frame(height: 26)
-                    .foregroundStyle(Theme.onAccent).background(Capsule().fill(Theme.accent)).contentShape(Capsule())
-            }
-            .buttonStyle(.plain)
+            PillButton(title: "Open", prominent: true, action: handlers.openApp)
         }
         .frame(minWidth: 240)
     }
@@ -94,14 +108,15 @@ private struct HeaderButton: View {
     var body: some View {
         Button(action: action) {
             Image(systemName: symbol)
-                .font(.system(size: 13))
+                .font(.system(size: 12, weight: .medium))
                 .frame(width: 26, height: 26)
-                .background(Circle().fill(Theme.fill.opacity(hovered ? 1 : 0)))
+                .background(Circle().fill(Look.fill.opacity(hovered ? 1 : 0)))
                 .contentShape(Circle())
         }
         .buttonStyle(.plain)
-        .foregroundStyle(Theme.secondary)
+        .foregroundStyle(hovered ? Look.text : Look.secondary)
         .onHover { hovered = $0 }
+        .animation(.easeOut(duration: 0.12), value: hovered)
         .help(label)
         .accessibilityLabel(label)
     }
@@ -112,7 +127,8 @@ private struct CardView: View {
     let model: PreviewModel
     let handlers: PreviewHandlers
     private var width: CGFloat { model.width(of: card) }
-    private var active: Bool { model.hovered == card.id || model.selected == card.id }
+    private var hovered: Bool { model.hovered == card.id }
+    private var selected: Bool { model.selected == card.id }
     private static let corner: CGFloat = 12
     private var shape: RoundedRectangle { RoundedRectangle(cornerRadius: Self.corner, style: .continuous) }
 
@@ -120,33 +136,38 @@ private struct CardView: View {
         VStack(alignment: .leading, spacing: 6) {
             ZStack(alignment: .topTrailing) {
                 picture
-                if model.hovered == card.id, card.handle != nil { controls.padding(6).transition(.opacity) }
+                if hovered, card.handle != nil {
+                    controls.padding(6).transition(.opacity.combined(with: .offset(y: model.reduceMotion ? 0 : -3)))
+                }
             }
             .frame(width: width, height: model.cardHeight)
             .overlay {
-                shape.strokeBorder(model.selected == card.id ? Theme.accent : Theme.hairline.opacity(active ? 1 : 0.6),
-                                   lineWidth: model.selected == card.id ? 2.5 : 1)
+                shape.strokeBorder(selected || hovered ? Look.accent : Look.hairline, lineWidth: selected ? 3 : (hovered ? 2 : 1))
             }
+            .scaleEffect(hovered && !model.reduceMotion ? 1.015 : 1)
             HStack(spacing: 6) {
                 if model.mode == .switcher, let icon = model.icons[card.info.pid] {
                     Image(nsImage: icon).resizable().frame(width: 16, height: 16).accessibilityHidden(true)
                 }
-                Text(title).font(Typeface.font(12)).foregroundStyle(Theme.text).lineLimit(1).truncationMode(.tail)
+                Text(title).font(Look.font(12, selected ? .medium : .regular)).foregroundStyle(Look.text).lineLimit(1).truncationMode(.tail)
                 Spacer(minLength: 0)
-                if let note { Text(note).font(Typeface.font(11)).foregroundStyle(Theme.secondary).fixedSize() }
+                if let note { Text(note).font(Look.font(11)).foregroundStyle(Look.secondary).fixedSize() }
             }
-            .frame(width: width)
+            .frame(width: width, height: 16)
         }
         .contentShape(Rectangle())
         .onTapGesture { handlers.focus(card) }
         .onHover { inside in
-            if inside { model.hovered = card.id } else if model.hovered == card.id { model.hovered = nil }
+            if inside { model.hovered = card.id } else if hovered { model.hovered = nil }
         }
-        .animation(.easeOut(duration: 0.12), value: model.hovered)
+        .animation(.easeOut(duration: 0.14), value: hovered)
+        .animation(.easeOut(duration: 0.1), value: selected)
         .accessibilityElement(children: .contain)
-        .accessibilityLabel(title)
-        .accessibilityAddTraits(.isButton)
+        .accessibilityLabel(note.map { "\(title), \($0)" } ?? title)
+        .accessibilityAddTraits(selected ? [.isButton, .isSelected] : .isButton)
         .accessibilityAction { handlers.focus(card) }
+        .accessibilityAction(named: "Close") { handlers.close(card) }
+        .accessibilityAction(named: card.info.minimized ? "Restore" : "Minimize") { handlers.minimize(card) }
     }
 
     private var title: String {
@@ -166,14 +187,18 @@ private struct CardView: View {
                 .interpolation(.high)
                 .aspectRatio(contentMode: .fit)
                 .frame(width: width, height: model.cardHeight)
+                .background(shape.fill(Look.surface))
                 .clipShape(shape)
+                .opacity(card.info.minimized && !hovered ? 0.75 : 1)
                 .accessibilityHidden(true)
         } else {
             // A window Dockline has not seen at full size yet: a clean card, never a smeared thumbnail.
             ZStack {
-                shape.fill(Theme.surface)
+                shape.fill(Look.surface)
                 if let icon = model.icons[card.info.pid] ?? model.appIcon {
-                    Image(nsImage: icon).resizable().frame(width: 56, height: 56).accessibilityHidden(true)
+                    Image(nsImage: icon).resizable()
+                        .frame(width: min(56, model.cardHeight * 0.45), height: min(56, model.cardHeight * 0.45))
+                        .accessibilityHidden(true)
                 }
             }
         }
@@ -182,7 +207,7 @@ private struct CardView: View {
     private var controls: some View {
         HStack(spacing: 4) {
             CircleControl(symbol: "arrow.up.left.and.arrow.down.right", label: "Full Screen") { handlers.fullScreen(card) }
-            CircleControl(symbol: "minus", label: "Minimize") { handlers.minimize(card) }
+            CircleControl(symbol: card.info.minimized ? "arrow.up" : "minus", label: card.info.minimized ? "Restore" : "Minimize") { handlers.minimize(card) }
             CircleControl(symbol: "xmark", label: "Close") { handlers.close(card) }
         }
     }
@@ -192,17 +217,22 @@ private struct CircleControl: View {
     let symbol: String
     let label: String
     let action: @MainActor () -> Void
+    @State private var hovered = false
 
     var body: some View {
         Button(action: action) {
             Image(systemName: symbol)
-                .font(.system(size: 10, weight: .medium))
+                .font(.system(size: 10, weight: .semibold))
                 .frame(width: 24, height: 24)
                 .contentShape(Circle())
         }
         .buttonStyle(.plain)
-        .foregroundStyle(Palette.iceColor)
-        .background(Circle().fill(Palette.inkColor.opacity(0.72)))
+        .foregroundStyle(Look.ice)
+        // Solid enough to read over any window.
+        .background(Circle().fill(hovered ? Look.accent : Look.ink.opacity(0.78)))
+        .overlay(Circle().strokeBorder(Look.ice.opacity(0.2), lineWidth: 1))
+        .onHover { hovered = $0 }
+        .animation(.easeOut(duration: 0.1), value: hovered)
         .help(label)
         .accessibilityLabel(label)
     }

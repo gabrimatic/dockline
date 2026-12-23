@@ -1,20 +1,22 @@
 import AppKit
 import ApplicationServices
-import os
 
 /// The app icon under the pointer in the Dock.
 struct DockItem: Equatable {
     let url: URL
     let title: String
-    /// In Cocoa screen coordinates.
-    let frame: CGRect
+    /// In Cocoa screen coordinates. A magnified Dock changes it while the pointer settles.
+    var frame: CGRect
+    let handle: WindowHandle
+
+    static func == (a: DockItem, b: DockItem) -> Bool { a.url == b.url && a.title == b.title }
 }
 
 /// Hears which Dock icon is under the pointer from the Dock's own Accessibility notification. Nothing
 /// polls and no input is watched, and clicks on the Dock stay the Dock's.
 @MainActor
 final class DockWatcher {
-    private let log = Logger(subsystem: "info.gabrimatic.dockline", category: "dock")
+    private let log = AppFacts.log("dock")
     /// A new item, or nil when the pointer left the icons.
     var onHover: ((DockItem?) -> Void)?
     private var observer: AXObserver?
@@ -83,20 +85,26 @@ final class DockWatcher {
         onHover?(Self.read(item))
     }
 
+    private static func value(_ item: AXUIElement, _ name: String) -> CFTypeRef? {
+        var raw: CFTypeRef?
+        return AXUIElementCopyAttributeValue(item, name as CFString, &raw) == .success ? raw : nil
+    }
+
     private static func read(_ item: AXUIElement) -> DockItem? {
-        func value(_ name: String) -> CFTypeRef? {
-            var raw: CFTypeRef?
-            return AXUIElementCopyAttributeValue(item, name as CFString, &raw) == .success ? raw : nil
-        }
-        guard value(kAXSubroleAttribute) as? String == "AXApplicationDockItem",
-              let url = value(kAXURLAttribute) as? URL ?? (value(kAXURLAttribute) as? String).flatMap(URL.init(string:)),
-              let position = value(kAXPositionAttribute), let size = value(kAXSizeAttribute),
+        guard value(item, kAXSubroleAttribute) as? String == "AXApplicationDockItem",
+              let url = value(item, kAXURLAttribute) as? URL ?? (value(item, kAXURLAttribute) as? String).flatMap(URL.init(string:)),
+              let frame = frame(of: item) else { return nil }
+        return DockItem(url: url, title: value(item, kAXTitleAttribute) as? String ?? "", frame: frame, handle: WindowHandle(item))
+    }
+
+    /// Where an icon is right now, in Cocoa screen coordinates.
+    static func frame(of item: AXUIElement) -> CGRect? {
+        guard let position = value(item, kAXPositionAttribute), let size = value(item, kAXSizeAttribute),
               CFGetTypeID(position) == AXValueGetTypeID(), CFGetTypeID(size) == AXValueGetTypeID() else { return nil }
         var origin = CGPoint.zero, extent = CGSize.zero
-        AXValueGetValue(unsafeDowncast(position, to: AXValue.self), .cgPoint, &origin)
-        AXValueGetValue(unsafeDowncast(size, to: AXValue.self), .cgSize, &extent)
+        guard AXValueGetValue(unsafeDowncast(position, to: AXValue.self), .cgPoint, &origin),
+              AXValueGetValue(unsafeDowncast(size, to: AXValue.self), .cgSize, &extent) else { return nil }
         let height = NSScreen.screens.first?.frame.height ?? 0
-        return DockItem(url: url, title: value(kAXTitleAttribute) as? String ?? "",
-                        frame: CGRect(x: origin.x, y: height - origin.y - extent.height, width: extent.width, height: extent.height))
+        return CGRect(x: origin.x, y: height - origin.y - extent.height, width: extent.width, height: extent.height)
     }
 }

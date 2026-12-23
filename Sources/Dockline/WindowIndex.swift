@@ -11,7 +11,7 @@ struct WindowInfo: Identifiable, Equatable, Sendable {
     let minimized: Bool
     /// Stage Manager has it in the strip: no capture can see it at full size now.
     let parked: Bool
-    /// It lives in another Space, or Accessibility cannot reach it.
+    /// It lives on another Space, where Accessibility cannot reach it.
     let elsewhere: Bool
 }
 
@@ -20,6 +20,8 @@ final class WindowHandle: @unchecked Sendable {
     let element: AXUIElement
     init(_ element: AXUIElement) { self.element = element }
 }
+
+typealias FoundWindow = (info: WindowInfo, handle: WindowHandle?)
 
 /// Finds an app's real windows: no helpers, tab strips or tooltips.
 enum WindowIndex {
@@ -44,25 +46,13 @@ enum WindowIndex {
         return AXValueGetValue(unsafeDowncast(raw, to: AXValue.self), .cgSize, &size) ? size : nil
     }
 
-    /// What the window server knows about every window of a process.
-    private static func serverWindows(pid: pid_t) -> [(id: CGWindowID, bounds: CGRect, title: String)] {
-        guard let list = CGWindowListCopyWindowInfo([.optionAll, .excludeDesktopElements], kCGNullWindowID) as? [[String: Any]] else { return [] }
-        return list.compactMap { entry in
-            guard (entry[kCGWindowOwnerPID as String] as? pid_t) == pid, (entry[kCGWindowLayer as String] as? Int) == 0,
-                  let id = entry[kCGWindowNumber as String] as? CGWindowID,
-                  let raw = entry[kCGWindowBounds as String] as? NSDictionary,
-                  let bounds = CGRect(dictionaryRepresentation: raw) else { return nil }
-            return (id, bounds, entry[kCGWindowName as String] as? String ?? "")
-        }
-    }
-
     /// Runs off the main thread: a busy app can take its timeout to answer.
-    static func windows(of pid: pid_t) -> [(info: WindowInfo, handle: WindowHandle?)] {
+    static func windows(of pid: pid_t, server: [WindowServer.Entry]? = nil) -> [FoundWindow] {
         let app = AXUIElementCreateApplication(pid)
         AXUIElementSetMessagingTimeout(app, 0.25)
-        let server = serverWindows(pid: pid)
+        let server = server ?? WindowServer.windows()[pid] ?? []
         let elements = value(app, kAXWindowsAttribute) as? [AXUIElement] ?? []
-        var standard: [(WindowInfo, WindowHandle?)] = [], dialogs: [(WindowInfo, WindowHandle?)] = []
+        var standard: [FoundWindow] = [], dialogs: [FoundWindow] = []
         for element in elements {
             var id: CGWindowID = 0
             guard let getWindow, getWindow(element, &id) == .success, id != 0, let size = size(of: element),
@@ -81,14 +71,30 @@ enum WindowIndex {
         }
         // A panel-only app such as a player still has a window; apps with real windows keep only those.
         var result = standard.isEmpty ? dialogs : standard
-        // Windows on other Spaces are not in Accessibility, but they have a server title.
-        let known = Set(result.map(\.0.id))
-        for window in server where !known.contains(window.id) && !window.title.isEmpty
-            && window.bounds.width >= 200 && window.bounds.height >= 150 {
+        // Windows on other Spaces are not in Accessibility, but they have a server title. A background
+        // tab looks the same there and belongs to no Space.
+        let known = Set(result.map(\.info.id))
+        for window in server where !known.contains(window.id) && !window.onScreen && !window.title.isEmpty
+            && window.bounds.width >= 200 && window.bounds.height >= 150 && WindowServer.isInSpace(window.id) {
             result.append((WindowInfo(id: window.id, pid: pid, title: window.title, size: window.bounds.size,
                                       minimized: false, parked: false, elsewhere: true), nil))
         }
         return result
+    }
+
+    /// The windows of many apps at once. Apps answer side by side, so one that is busy holds up only itself.
+    static func windows(of pids: [pid_t]) async -> [FoundWindow] {
+        let server = WindowServer.windows()
+        return await withTaskGroup(of: (Int, [FoundWindow]).self) { group in
+            for (index, pid) in pids.enumerated() {
+                // An app the server lists no window for has none.
+                guard let own = server[pid], own.contains(where: { $0.bounds.width >= minimumSide && $0.bounds.height >= 40 }) else { continue }
+                group.addTask(priority: .userInitiated) { (index, windows(of: pid, server: own)) }
+            }
+            var all: [(Int, [FoundWindow])] = []
+            for await found in group { all.append(found) }
+            return all.sorted { $0.0 < $1.0 }.flatMap(\.1)
+        }
     }
 
     // MARK: Acting on a window
@@ -96,12 +102,15 @@ enum WindowIndex {
     @MainActor static func focus(_ info: WindowInfo, handle: WindowHandle?) {
         guard let app = NSRunningApplication(processIdentifier: info.pid) else { return }
         if app.isHidden { app.unhide() }
+        if let element = handle?.element, info.minimized {
+            AXUIElementSetAttributeValue(element, kAXMinimizedAttribute as CFString, kCFBooleanFalse)
+        }
+        let direct = WindowServer.bringForward(info.id, pid: info.pid)
         if let element = handle?.element {
-            if info.minimized { AXUIElementSetAttributeValue(element, kAXMinimizedAttribute as CFString, kCFBooleanFalse) }
             AXUIElementSetAttributeValue(element, kAXMainAttribute as CFString, kCFBooleanTrue)
             AXUIElementPerformAction(element, kAXRaiseAction as CFString)
         }
-        app.activate()
+        if !direct { app.activate() }
     }
 
     @MainActor static func close(_ handle: WindowHandle?) {

@@ -3,7 +3,6 @@ import ApplicationServices
 import ImageIO
 import ScreenCaptureKit
 import UniformTypeIdentifiers
-import os
 
 /// Keeps a sharp picture of every window. Stage Manager really shrinks the windows in its strip, so a
 /// capture taken on hover can only ever see a thumbnail. The keeper takes its picture while a window
@@ -24,7 +23,6 @@ final class Keeper {
     private static let limit = 24 * 1_024 * 1_024
     private static let neverCaptured: Set<String> = ["com.apple.keychainaccess", "com.apple.Passwords", "com.1password.1password", "com.bitwarden.desktop"]
 
-    private let log = Logger(subsystem: "info.gabrimatic.dockline", category: "keeper")
     private var shots: [CGWindowID: Shot] = [:]
     private var total = 0
     private var clock: UInt64 = 0

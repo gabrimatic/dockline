@@ -1,63 +1,29 @@
 import AppKit
 
-/// Dockline's mark: a window lifted over the Dock, three app tiles on their shelf with the middle one in accent.
-/// One drawing on a 24-unit grid, y down: solid ice, one accent part, detail cut out of it.
-/// `scripts/make-icon.swift` paints it on the app icon's tile and `menuBarImage` draws it as a
-/// template, so the two can never differ.
+/// Dockline's mark: two windows over the Dock, with the app they belong to in accent.
 enum BrandMark {
-    static let grid: CGFloat = 24
+    static let share: CGFloat = 0.7
 
-    /// The ice parts, each filled even-odd so its detail is cut out.
-    static func icePaths() -> [CGPath] {
-        let window = merged([rounded(2.6, 1.6, 18.8, 11, 2.2), circle(5.4, 4, 0.85), circle(8.1, 4, 0.85), rounded(4.4, 6.2, 15.2, 4.6, 0.8)])
-        return [window, rounded(2.9, 14.6, 5, 5, 1.3), rounded(16.1, 14.6, 5, 5, 1.3), rounded(0.8, 20.8, 22.4, 2.4, 1.2)]
-    }
-
-    /// The one accent part: the app under the pointer.
-    static func accentPaths() -> [CGPath] { [rounded(9.5, 14.6, 5, 5, 1.3)] }
-
-    /// Paints the mark on a context whose unit is one grid unit, y down. Without an accent colour the
-    /// accent part stays cut out.
-    static func draw(in context: CGContext, ice: CGColor, accent: CGColor?) {
-        context.setFillColor(ice)
-        for path in icePaths() {
-            context.addPath(path)
-            context.fillPath(using: .evenOdd)
+    static let layers: [MarkLayer] = {
+        func window(_ x: CGFloat) -> CGPath {
+            Mark.rounded(x, 1.4, 10.6, 11.2, 2.4)
+                .cutting(Mark.rounded(x, 5, 10.6, 0.95, 0), Mark.circle(x + 2.5, 3.25, 0.8), Mark.circle(x + 4.9, 3.25, 0.8))
         }
-        guard let accent else { return }
-        context.setFillColor(accent)
-        for path in accentPaths() {
-            context.addPath(path)
-            context.fillPath()
-        }
-    }
+        let dock = Mark.rounded(0.6, 15, 22.8, 7.8, 2.9)
+            .cutting(Mark.rounded(3, 16.9, 4, 4, 1.1), Mark.rounded(9, 16, 6, 5.8, 1.6), Mark.rounded(17, 16.9, 4, 4, 1.1))
+        return [MarkLayer(name: "app", path: Mark.rounded(9.7, 16.6, 4.6, 4.6, 1.25), tone: .accent),
+                MarkLayer(name: "windows", path: Mark.joined([window(0.6), window(12.8)])),
+                MarkLayer(name: "dock", path: dock)]
+    }()
 
-    /// The menu bar image: the same drawing in one colour, as a template so macOS tints it.
-    static func menuBarImage(description: String) -> NSImage {
-        let side: CGFloat = 18
-        let image = NSImage(size: NSSize(width: side, height: side), flipped: false) { _ in
-            guard let context = NSGraphicsContext.current?.cgContext else { return false }
-            context.translateBy(x: 0, y: side)
-            context.scaleBy(x: side / grid, y: -side / grid)
-            draw(in: context, ice: NSColor.black.cgColor, accent: NSColor.black.cgColor)
-            return true
-        }
-        image.isTemplate = true
-        image.accessibilityDescription = description
-        return image
-    }
+    /// The same drawing for 18 points, with the detail that size can carry.
+    static let menuLayers: [MarkLayer] = {
+        func window(_ x: CGFloat) -> CGPath { Mark.rounded(x, 1.6, 10.6, 10.6, 2.2).cutting(Mark.rounded(x, 4.9, 10.6, 1.4, 0)) }
+        let dock = Mark.rounded(0.4, 14.4, 23.2, 8.2, 2.8).cutting(Mark.rounded(8.2, 15.7, 7.6, 5.6, 1.5))
+        return [MarkLayer(name: "app", path: Mark.rounded(9.6, 16.2, 4.8, 4.6, 1.2), tone: .accent),
+                MarkLayer(name: "windows", path: Mark.joined([window(0.4), window(13)])),
+                MarkLayer(name: "dock", path: dock)]
+    }()
 
-    private static func rounded(_ x: CGFloat, _ y: CGFloat, _ width: CGFloat, _ height: CGFloat, _ radius: CGFloat) -> CGPath {
-        CGPath(roundedRect: CGRect(x: x, y: y, width: width, height: height), cornerWidth: radius, cornerHeight: radius, transform: nil)
-    }
-
-    private static func circle(_ x: CGFloat, _ y: CGFloat, _ radius: CGFloat) -> CGPath {
-        CGPath(ellipseIn: CGRect(x: x - radius, y: y - radius, width: 2 * radius, height: 2 * radius), transform: nil)
-    }
-
-    private static func merged(_ paths: [CGPath]) -> CGPath {
-        let path = CGMutablePath()
-        paths.forEach { path.addPath($0) }
-        return path
-    }
+    static func menuBarImage(description: String) -> NSImage { Mark.menuBarImage(menuLayers, description: description) }
 }

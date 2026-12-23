@@ -1,12 +1,10 @@
 import AppKit
 import SwiftUI
-import os
 
 /// The panel over a Dock icon: every window of the app, sharp, one click from the front.
 @MainActor
 final class DockPreview {
-    private let log = Logger(subsystem: "info.gabrimatic.dockline", category: "preview")
-    private let settings: AppSettings
+        private let settings: AppSettings
     private let model = PreviewModel()
     private let panel = FloatingPanel()
     private var hosting: FirstClickHostingView<PreviewRoot>?
@@ -18,12 +16,15 @@ final class DockPreview {
     private var hideTask: Task<Void, Never>?
     private var liveTask: Task<Void, Never>?
     private var clickMonitor: Any?
+    private var fading: Task<Void, Never>?
+    private var settling: Task<Void, Never>?
     private(set) var isVisible = false
     /// A picture this old is taken again while its card is on screen.
     static let liveEvery: Duration = .milliseconds(800)
     /// Long enough to cross from the icon to the panel.
     static let hideGrace: Duration = .milliseconds(320)
-    static let gap: CGFloat = 8
+    /// From the icon's frame, which is taller than what it draws: this also covers the Dock's own name label.
+    static let gap: CGFloat = -6
     static let switchDelay = 0.13
 
     init(settings: AppSettings) { self.settings = settings }
@@ -36,7 +37,7 @@ final class DockPreview {
             self.item = nil
             return
         }
-        guard item.url != self.item?.url || !isVisible else { return }
+        guard item != self.item || !isVisible else { return }
         self.item = item
         showTask?.cancel()
         // With a panel up, a moment's wait lets the pointer cross a neighbour on its way there.
@@ -49,6 +50,9 @@ final class DockPreview {
     }
 
     private func present(_ item: DockItem, refreshing: Bool = false) async {
+        var item = item
+        // A refresh keeps the panel where it is: nothing moves under the pointer.
+        if !refreshing, let frame = DockWatcher.frame(of: item.handle.element) { item.frame = frame }
         let target = item.url.standardizedFileURL
         // An app that is not running has no windows. Passing over its icon on the way to the panel is
         // the same as leaving the icons.
@@ -60,34 +64,58 @@ final class DockPreview {
         let windows = await Task.detached(priority: .userInitiated) { WindowIndex.windows(of: pid) }.value
         guard refreshing || (!Task.isCancelled && self.item == item) else { return }
         self.app = app
+        let moving = isVisible && shown != item
         shown = item
-        model.mode = .dock
-        model.appName = app.localizedName ?? item.title
-        model.appIcon = app.icon
-        model.icons = [pid: app.icon ?? NSImage()]
-        model.names = [pid: model.appName]
-        model.cardHeight = settings.previewSize.height
-        model.hovered = nil
-        model.readDisplayOptions()
         let screen = NSScreen.screens.first { $0.frame.intersects(item.frame) } ?? NSScreen.main
-        model.arrange(windows.map { PreviewCard(info: $0.info, handle: $0.handle, image: Keeper.shared.picture($0.info.id)) },
-                      limit: (screen?.frame.width ?? 1_200) - 120)
+        model.readDisplayOptions()
+        model.edge = Self.edge(of: item, on: screen)
+        let cards = windows.map { PreviewCard(info: $0.info, handle: $0.handle, image: Keeper.shared.picture($0.info.id)) }
+        let area = screen?.visibleFrame.size ?? CGSize(width: 1_200, height: 800)
+        withAnimation(isVisible ? (model.reduceMotion ? .easeOut(duration: 0.1) : .snappy(duration: 0.24, extraBounce: 0)) : nil) {
+            model.mode = .dock
+            model.subject = pid
+            model.appName = app.localizedName ?? item.title
+            model.appIcon = app.icon
+            model.icons = [pid: app.icon ?? NSImage()]
+            model.names = [pid: model.appName]
+            model.hovered = nil
+            model.arrange(cards, height: settings.previewSize.height, limit: CGSize(width: area.width - 80, height: area.height - 120))
+        }
         installHosting()
-        place(item, on: screen)
-        if !isVisible {
-            panel.alphaValue = 1
+        if isVisible {
+            // SwiftUI takes the new content on its next pass: size the panel after it.
+            DispatchQueue.main.async { [weak self] in self?.place(item, on: screen, gliding: moving) }
+        } else {
+            fading?.cancel()
+            place(item, on: screen)
             panel.orderFrontRegardless()
             isVisible = true
             watchClicks()
             followPointer()
             DispatchQueue.main.async { [weak self] in
-                guard let self else { return }
-                withAnimation(self.model.reduceMotion ? .easeOut(duration: 0.1) : .spring(duration: 0.26, bounce: 0.14)) { self.model.appeared = true }
+                guard let self, self.isVisible else { return }
+                self.place(item, on: screen)
+                withAnimation(self.model.reduceMotion ? .easeOut(duration: 0.12) : .spring(duration: 0.3, bounce: 0.18)) { self.model.appeared = true }
             }
         }
-        // SwiftUI takes the new content on its next pass: size the panel after it.
-        DispatchQueue.main.async { [weak self] in self?.place(item, on: screen) }
         keepLive(windows.map(\.info))
+        if !refreshing { settle(on: screen) }
+    }
+
+    /// A magnified Dock is still growing its icon when the panel shows. The panel follows until it rests.
+    private func settle(on screen: NSScreen?) {
+        settling?.cancel()
+        settling = Task { [weak self] in
+            for _ in 0..<4 {
+                try? await Task.sleep(for: .milliseconds(110))
+                guard let self, !Task.isCancelled, self.isVisible, var item = self.shown,
+                      let frame = DockWatcher.frame(of: item.handle.element) else { return }
+                if abs(frame.midX - item.frame.midX) < 1.5, abs(frame.maxY - item.frame.maxY) < 1.5 { continue }
+                item.frame = frame
+                self.shown = item
+                self.place(item, on: screen, gliding: true)
+            }
+        }
     }
 
     private func installHosting() {
@@ -98,25 +126,47 @@ final class DockPreview {
         hosting = view
     }
 
-    /// Above a bottom Dock, beside a side one, centred on the icon and fully on screen.
-    private func place(_ item: DockItem, on screen: NSScreen?) {
+    /// Which side of the screen the Dock is on, from its own setting. An icon near a corner is close to two
+    /// edges, so its position alone cannot say.
+    private static func edge(of item: DockItem, on screen: NSScreen?) -> PreviewModel.Edge {
+        switch CFPreferencesCopyAppValue("orientation" as CFString, "com.apple.dock" as CFString) as? String {
+        case "left": .left
+        case "right": .right
+        default: .bottom
+        }
+    }
+
+    /// Above a bottom Dock, beside a side one, centred on the icon and fully on screen. Between two icons
+    /// the panel glides instead of jumping.
+    private func place(_ item: DockItem, on screen: NSScreen?, gliding: Bool = false) {
         guard let hosting, let screen else { return }
         hosting.layoutSubtreeIfNeeded()
         let size = hosting.fittingSize
         guard size.width > 20, size.height > 20 else { return }
         let area = screen.frame, icon = item.frame, pad = PreviewRoot.padding
-        let toLeft = icon.minX - area.minX, toRight = area.maxX - icon.maxX, toBottom = icon.minY - area.minY
         var origin: CGPoint
-        if toBottom <= min(toLeft, toRight) {
-            origin = CGPoint(x: icon.midX - size.width / 2, y: icon.maxY + Self.gap - pad)
-        } else if toLeft < toRight {
-            origin = CGPoint(x: icon.maxX + Self.gap - pad, y: icon.midY - size.height / 2)
-        } else {
-            origin = CGPoint(x: icon.minX - Self.gap - size.width + pad, y: icon.midY - size.height / 2)
+        switch model.edge {
+        case .bottom, .center: origin = CGPoint(x: icon.midX - size.width / 2, y: icon.maxY + Self.gap - pad)
+        case .left: origin = CGPoint(x: icon.maxX + Self.gap - pad, y: icon.midY - size.height / 2)
+        case .right: origin = CGPoint(x: icon.minX - Self.gap - size.width + pad, y: icon.midY - size.height / 2)
         }
         origin.x = min(max(origin.x, area.minX - pad + 8), area.maxX - size.width + pad - 8)
         origin.y = min(max(origin.y, area.minY - pad + 8), area.maxY - size.height + pad - 8)
-        panel.setFrame(CGRect(origin: origin, size: size), display: true)
+        let target = CGRect(origin: origin, size: size)
+        guard gliding, !model.reduceMotion else {
+            panel.setFrame(target, display: true)
+            return
+        }
+        // The new size at once, centred where the panel was, and then the way over.
+        let old = panel.frame
+        var start = target
+        if model.edge == .bottom { start.origin.x = old.midX - size.width / 2 } else { start.origin.y = old.midY - size.height / 2 }
+        panel.setFrame(start, display: true)
+        NSAnimationContext.runAnimationGroup { context in
+            context.duration = 0.22
+            context.timingFunction = CAMediaTimingFunction(controlPoints: 0.2, 0.9, 0.25, 1)
+            panel.animator().setFrame(target, display: true)
+        }
     }
 
     /// Windows that can be seen at full size stay current while their cards are up.
@@ -143,7 +193,7 @@ final class DockPreview {
             var awaySince: ContinuousClock.Instant?
             while !Task.isCancelled, let self, self.isVisible {
                 let pointer = NSEvent.mouseLocation
-                let onPanel = self.panel.frame.insetBy(dx: PreviewRoot.padding - 4, dy: PreviewRoot.padding - 4).contains(pointer)
+                let onPanel = self.panel.frame.insetBy(dx: PreviewRoot.padding - 6, dy: PreviewRoot.padding - 6).contains(pointer)
                 let onIcon = self.shown?.frame.insetBy(dx: -14, dy: -14).contains(pointer) ?? false
                 if onPanel || onIcon {
                     awaySince = nil
@@ -157,15 +207,26 @@ final class DockPreview {
         }
     }
 
-    func hide() {
+    func hide(animated: Bool = true) {
         showTask?.cancel()
         hideTask?.cancel()
         liveTask?.cancel()
+        settling?.cancel()
         item = nil
         guard isVisible else { return }
         isVisible = false
         if let clickMonitor { NSEvent.removeMonitor(clickMonitor) }
         clickMonitor = nil
+        guard animated else { return finishHiding() }
+        withAnimation(.easeIn(duration: 0.13)) { model.appeared = false }
+        fading = Task { [weak self] in
+            try? await Task.sleep(for: .milliseconds(150))
+            guard let self, !Task.isCancelled, !self.isVisible else { return }
+            self.finishHiding()
+        }
+    }
+
+    private func finishHiding() {
         model.appeared = false
         panel.orderOut(nil)
         model.rows = []

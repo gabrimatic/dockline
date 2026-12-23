@@ -25,6 +25,13 @@ enum HoverDelay: String, CaseIterable, Identifiable, Sendable {
         case .relaxed: return 0.45
         }
     }
+    var detail: String {
+        switch self {
+        case .instant: return "The moment the pointer is there."
+        case .quick: return "After a short rest."
+        case .relaxed: return "Only when the pointer stays."
+        }
+    }
 }
 
 /// All settings, stored in UserDefaults. Pictures of windows never are.

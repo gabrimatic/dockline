@@ -1,85 +1,45 @@
-import Darwin
 import AppKit
-import os
+import SwiftUI
 
 @MainActor
-final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSMenuItemValidation {
-    private let log = Logger(subsystem: "info.gabrimatic.dockline", category: "app")
+final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
+    private let log = AppFacts.log("app")
+    private let settings = AppSettings.shared
     private var statusItem: NSStatusItem?
-    private var settings: AppSettings?
-    private var front: FrontWatcher?
-    private var preview: DockPreview?
-    private var dock: DockWatcher?
-    private var switcher: Switcher?
-    /// The running app, for App Intents that act on it.
-    static weak var shared: AppDelegate?
-
-    private var terminationSignal: DispatchSourceSignal?
+    private let front = FrontWatcher()
+    private let dock = DockWatcher()
+    private lazy var preview = DockPreview(settings: settings)
+    private lazy var switcher = Switcher(settings: settings, front: front)
 
     func applicationDidFinishLaunching(_ notification: Notification) {
-        // A plain `kill` (SIGTERM) skips `applicationWillTerminate`; this turns it into a normal quit.
-        signal(SIGTERM, SIG_IGN)
-        let term = DispatchSource.makeSignalSource(signal: SIGTERM, queue: .main)
-        term.setEventHandler { MainActor.assumeIsolated { NSApp.terminate(nil) } }
-        term.resume()
-        terminationSignal = term
-
-        // Launch leaves freed heap behind; hand it back once everything has settled.
-        Task { @MainActor in
-            try? await Task.sleep(for: .seconds(6))
-            malloc_zone_pressure_relief(nil, 0)
-        }
-        Self.shared = self
-        Typeface.register()
-        MainMenu.install(target: self)
-        let settings = AppSettings.shared
-        self.settings = settings
-        if !settings.loginConfigured {
-            if let error = LoginItem.set(true) {
-                log.error("login item registration failed: \(error, privacy: .public)")
-            }
-            settings.loginConfigured = true
-        }
-
-        let front = FrontWatcher()
-        let preview = DockPreview(settings: settings)
-        let dock = DockWatcher()
-        dock.onHover = { [weak preview] item in preview?.hover(item) }
-        self.front = front
-        self.preview = preview
-        self.dock = dock
-        self.switcher = Switcher(settings: settings, front: front)
-
+        if Relocate.offerIfNeeded() { return }
+        Shell.start(self, access: [
+            .accessibility("To see which Dock icon the pointer is on, list an app’s windows and bring one forward."),
+            .screenRecording("To take the pictures of your windows. They stay in memory on this Mac."),
+        ])
+        switcher.onOpen = { [weak self] in self?.preview.hide(animated: false) }
+        dock.onHover = { [weak self] item in self?.preview.hover(item) }
         settings.onChange = { [weak self] in self?.applyState() }
         settings.onMenuBarIconChange = { [weak self] in self?.applyStatusItem() }
-        let permissions = Permissions.shared
-        permissions.onChange = { [weak self] trusted in
-            self?.log.info("accessibility trusted: \(trusted, privacy: .public)")
-            self?.applyState()
-        }
+        AccessCenter.shared.onChange = { [weak self] in self?.applyState() }
         applyStatusItem()
         applyState()
-
-        if !settings.onboardingDone {
-            WelcomeWindowController.shared.show()
-        } else if !permissions.trusted || !permissions.canCapture {
-            // Welcome was finished but the grant is gone (removed in System Settings): say so with one button.
-            SettingsWindowController.shared.show(pane: .permissions)
-        }
-        log.info("launched, trusted: \(permissions.trusted, privacy: .public), login item: \(LoginItem.statusDescription, privacy: .public), menu bar icon: \(settings.showMenuBarIcon, privacy: .public)")
+        Shell.showAtLaunch()
+        log.info("launched, ready: \(AccessCenter.shared.ready, privacy: .public), menu bar icon: \(self.settings.showMenuBarIcon, privacy: .public)")
     }
+
+    private var trusted: Bool { AccessCenter.shared["accessibility"]?.isAllowed ?? false }
 
     /// Shows the menu bar icon only when the setting is on. Everything it offers is also in Settings.
     private func applyStatusItem() {
-        guard let settings else { return }
         if settings.showMenuBarIcon {
-            if statusItem == nil {
-                let item = NSStatusBar.system.statusItem(withLength: NSStatusItem.squareLength)
-                let menu = NSMenu()
-                menu.delegate = self
-                item.menu = menu
-                statusItem = item
-            }
+            guard statusItem == nil else { return updateIcon() }
+            let item = NSStatusBar.system.statusItem(withLength: NSStatusItem.squareLength)
+            item.autosaveName = "Dockline"
+            let menu = NSMenu()
+            menu.delegate = self
+            item.menu = menu
+            statusItem = item
             updateIcon()
         } else if let item = statusItem {
             NSStatusBar.system.removeStatusItem(item)
@@ -89,123 +49,85 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSMenu
 
     /// Runs the watchers only when they can work and are wanted.
     private func applyState() {
-        guard let settings else { return }
-        let on = Permissions.shared.trusted && !settings.isPaused
-        if on { front?.start() } else { front?.stop() }
-        if on, settings.dockPreviews { dock?.start() } else { dock?.stop(); preview?.hide() }
-        if on, settings.switcher { switcher?.start() } else { switcher?.stop() }
+        let on = trusted && !settings.isPaused
+        if on { front.start() } else { front.stop() }
+        if on, settings.dockPreviews { dock.start() } else { dock.stop(); preview.hide() }
+        if on, settings.switcher { switcher.start() } else { switcher.stop() }
         updateIcon()
     }
 
-    private func updateIcon() {
-        guard let button = statusItem?.button, let settings else { return }
-        button.image = BrandMark.menuBarImage(description: "Dockline")
-        let inactive = settings.isPaused || !Permissions.shared.trusted
-        button.appearsDisabled = inactive
-        if settings.focusPaused && !settings.paused {
-            button.toolTip = "Dockline (paused by Focus)"
-        } else {
-            button.toolTip = settings.paused ? "Dockline (paused)" : (Permissions.shared.trusted ? "Dockline" : "Dockline needs Accessibility access")
-        }
+    private var stateLine: String {
+        if !trusted { return "Needs your permission" }
+        if settings.paused { return "Paused" }
+        if settings.focusPaused { return "Paused by Focus" }
+        return AccessCenter.shared.ready ? "On" : "On, without pictures"
     }
 
-    // MARK: Reopen, quit
+    private func updateIcon() {
+        guard let button = statusItem?.button else { return }
+        button.image = BrandMark.menuBarImage(description: "Dockline")
+        button.appearsDisabled = settings.isPaused || !trusted
+        button.toolTip = settings.isPaused || !trusted ? "Dockline: \(stateLine)" : "Dockline"
+    }
 
-    /// Opening Dockline again from Finder or Spotlight while it runs brings up its window,
-    /// so everything stays reachable with the menu bar icon switched off.
     func applicationShouldHandleReopen(_ sender: NSApplication, hasVisibleWindows flag: Bool) -> Bool {
-        showMainWindow()
+        Shell.reopen()
         return false
     }
 
-    /// The welcome window until it is finished, Settings after that.
-    func showMainWindow() {
-        if AppSettings.shared.onboardingDone {
-            SettingsWindowController.shared.show()
-        } else {
-            WelcomeWindowController.shared.show()
-        }
-    }
+    func applicationSupportsSecureRestorableState(_ app: NSApplication) -> Bool { true }
 
     func applicationWillTerminate(_ notification: Notification) {
         // Dockline changes nothing outside itself; this only takes its panels and watchers down cleanly.
-        preview?.hide()
-        switcher?.stop()
-        dock?.stop()
-        front?.stop()
-    }
-
-    func validateMenuItem(_ menuItem: NSMenuItem) -> Bool {
-        if menuItem.action == #selector(togglePause) { menuItem.state = settings?.paused == true ? .on : .off }
-        return true
+        preview.hide(animated: false)
+        switcher.stop()
+        dock.stop()
+        front.stop()
     }
 
     // MARK: Menu
 
     func menuNeedsUpdate(_ menu: NSMenu) {
-        guard let settings else { return }
-        Permissions.shared.refresh()
+        AccessCenter.shared.refresh()
         menu.removeAllItems()
-        let trusted = Permissions.shared.trusted
-        let status: String
-        if !trusted {
-            status = "Needs Accessibility"
-        } else if settings.paused {
-            status = "Paused"
-        } else if settings.focusPaused {
-            status = "Paused by Focus"
-        } else {
-            status = "On"
-        }
-        menu.addItem(.appName("Dockline", state: status))
-        if !trusted {
-            let grant = NSMenuItem(title: "Allow Accessibility…", action: #selector(openAccessibility), keyEquivalent: "")
-            grant.target = self
-            grant.show(symbol: "exclamationmark.triangle")
-            menu.addItem(grant)
-        }
+        menu.addItem(.header(state: stateLine))
+        if let needed = NSMenuItem.accessNeeded() { menu.addItem(needed) }
         menu.addItem(.separator())
-
-        let pause = NSMenuItem(title: "Pause Dockline", action: #selector(togglePause), keyEquivalent: "")
-        pause.target = self
-        pause.state = settings.paused ? .on : .off
-        pause.show(symbol: "pause.circle")
-        menu.addItem(pause)
-
-        let prefs = NSMenuItem(title: "Settings…", action: #selector(openSettings), keyEquivalent: ",")
-        prefs.target = self
-        prefs.show(symbol: "gearshape")
-        menu.addItem(prefs)
-
-        let about = NSMenuItem(title: "About Dockline", action: #selector(showAbout), keyEquivalent: "")
-        about.target = self
-        about.show(symbol: "info.circle")
-        menu.addItem(about)
-
-        menu.addItem(.separator())
-        let quit = NSMenuItem(title: "Quit Dockline", action: #selector(NSApplication.terminate(_:)), keyEquivalent: "q")
-        quit.show(symbol: "power")
-        menu.addItem(quit)
+        menu.addItem(ActionItem("Pause Dockline", symbol: "pause.circle", on: settings.paused) { [settings] in settings.paused.toggle() })
+        NSMenuItem.standardEnd().forEach(menu.addItem)
     }
 
-    @objc func togglePause() {
-        settings?.paused.toggle()
+    /// The Dock icon shows while a window is open, and offers the same switch.
+    func applicationDockMenu(_ sender: NSApplication) -> NSMenu? {
+        let menu = NSMenu()
+        menu.addItem(ActionItem("Pause Dockline", on: settings.paused) { [settings] in settings.paused.toggle() })
+        return menu
+    }
+}
+
+extension AppDelegate: ShellHost {
+    var tagline: String { "Every window, sharp, from your Dock." }
+    var welcomeLine: String { "Rest the pointer on a Dock icon to see every window of that app, sharp and one click away." }
+    var welcomeScene: AnyView { AnyView(DockScene()) }
+    var onboardingDone: Bool {
+        get { settings.onboardingDone }
+        set { settings.onboardingDone = newValue }
+    }
+    var pause: PauseSwitch? { PauseSwitch(isOn: { [settings] in settings.paused }, toggle: { [settings] in settings.paused.toggle() }) }
+
+    var tips: [Tip] {
+        [Tip(what: "See an app’s windows", how: "Rest the pointer on its Dock icon"),
+         Tip(what: "Bring a window forward", how: "Click its card"),
+         Tip(what: "Close, minimize, full screen", how: "Point at a card"),
+         Tip(what: "Switch windows", how: "Hold Option, press Tab"),
+         Tip(what: "In the switcher", how: "Arrows move, W closes, M minimizes, H hides, Q quits")]
     }
 
-    @objc func openSettings() {
-        SettingsWindowController.shared.show()
-    }
-
-    @objc func showAbout() {
-        AboutWindowController.shared.show()
-    }
-
-    /// Help is the About pane: what Dockline does and how to use it.
-    @objc func showHelp() {
-        SettingsWindowController.shared.show(pane: .about)
-    }
-
-    @objc private func openAccessibility() {
-        Permissions.shared.openAccessibilitySettings()
+    var pages: [SettingsPage] {
+        [SettingsPage("previews", "Dock Previews", symbol: "dock.rectangle", isOn: { AppSettings.shared.dockPreviews }) { PreviewsPane() },
+         SettingsPage("switcher", "Window Switcher", symbol: "rectangle.on.rectangle", isOn: { AppSettings.shared.switcher }) { SwitcherPane() },
+         SettingsPage("general", "General", symbol: "gearshape", section: "") { GeneralPane() },
+         .permissions(note: "Dockline makes no network requests. Window pictures stay in memory, and password managers are never captured. macOS asks again about once a month whether Dockline may keep taking them: choose Allow."),
+         .about]
     }
 }

@@ -1,13 +1,11 @@
 import AppKit
 import ApplicationServices
-import os
 
 /// Follows the window in front, and has the keeper take its picture: when it arrives, once Stage Manager
 /// has settled, and every few seconds while someone is working in it. It keeps the order windows were used
 /// in, for the switcher. Everything else is events: with nobody at the Mac its timer finds nothing to do.
 @MainActor
 final class FrontWatcher {
-    private let log = Logger(subsystem: "info.gabrimatic.dockline", category: "front")
     /// Stage Manager's move into the centre takes about this long.
     static let settle: Duration = .milliseconds(650)
     static let refresh: TimeInterval = 6
