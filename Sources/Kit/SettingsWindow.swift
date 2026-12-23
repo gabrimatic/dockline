@@ -10,15 +10,18 @@ struct SettingsPage: Identifiable {
     var section: String?
     /// A dot beside the title: filled when on, a ring when off. Nil for no dot.
     var isOn: (@MainActor () -> Bool)?
+    /// A mark in place of the dot while something on the pane waits for the user.
+    var needsYou: (@MainActor () -> Bool)?
     let content: @MainActor () -> AnyView
 
     init<Content: View>(_ id: String, _ title: String, symbol: String, section: String? = nil, isOn: (@MainActor () -> Bool)? = nil,
-                        @ViewBuilder content: @escaping @MainActor () -> Content) {
+                        needsYou: (@MainActor () -> Bool)? = nil, @ViewBuilder content: @escaping @MainActor () -> Content) {
         self.id = id
         self.title = title
         self.symbol = symbol
         self.section = section
         self.isOn = isOn
+        self.needsYou = needsYou
         self.content = { AnyView(content()) }
     }
 
@@ -27,7 +30,7 @@ struct SettingsPage: Identifiable {
 
     /// The permissions pane every app has: the live list and the way back to the welcome window.
     static func permissions(note: String) -> SettingsPage {
-        SettingsPage(permissionsID, "Permissions", symbol: "hand.raised") { PermissionsPane(note: note) }
+        SettingsPage(permissionsID, "Permissions", symbol: "hand.raised", needsYou: { !AccessCenter.shared.ready }) { PermissionsPane(note: note) }
     }
 
     static var about: SettingsPage { SettingsPage(aboutID, "About", symbol: "info.circle") { AboutPane() } }
@@ -228,6 +231,7 @@ private struct SidebarRow: View {
     let selection: Namespace.ID
     let select: () -> Void
     @State private var hovering = false
+    private var waiting: Bool { page.needsYou?() ?? false }
 
     var body: some View {
         Button(action: select) {
@@ -237,7 +241,12 @@ private struct SidebarRow: View {
                     .frame(width: 20)
                 Text(page.title).font(Look.font(13, .medium)).lineLimit(1)
                 Spacer(minLength: 0)
-                if let isOn = page.isOn?() {
+                if waiting {
+                    Image(systemName: "exclamationmark.triangle.fill")
+                        .font(.system(size: 10))
+                        .foregroundStyle(Look.text)
+                        .accessibilityHidden(true)
+                } else if let isOn = page.isOn?() {
                     Circle()
                         .fill(isOn ? Look.text : .clear)
                         .overlay(Circle().strokeBorder(Look.text.opacity(isOn ? 0 : 0.45), lineWidth: 1))
@@ -264,7 +273,7 @@ private struct SidebarRow: View {
         .buttonStyle(.plain)
         .onHover { hovering = $0 }
         .accessibilityLabel(page.title)
-        .accessibilityValue(page.isOn.map { $0() ? "On" : "Off" } ?? "")
+        .accessibilityValue(waiting ? "Needs your permission" : page.isOn.map { $0() ? "On" : "Off" } ?? "")
         .accessibilityAddTraits(selected ? .isSelected : [])
     }
 }
