@@ -78,7 +78,7 @@ final class DockPreview {
         shown = item
         let screen = NSScreen.screens.first { $0.frame.intersects(item.frame) } ?? NSScreen.main
         model.readDisplayOptions()
-        model.edge = Self.edge(of: item, on: screen)
+        model.edge = Self.dockEdge
         let cards = windows.map { PreviewCard(info: $0.info, handle: $0.handle, image: Keeper.shared.picture($0.info.id)) }
         let area = screen?.visibleFrame.size ?? CGSize(width: 1_200, height: 800)
         withAnimation(isVisible ? (model.reduceMotion ? .easeOut(duration: 0.1) : .snappy(duration: 0.24, extraBounce: 0)) : nil) {
@@ -112,7 +112,8 @@ final class DockPreview {
         if !refreshing { settle(on: screen) }
     }
 
-    /// A magnified Dock is still growing its icon when the panel shows. The panel follows until it rests.
+    /// A magnified Dock is still growing its icon when the panel shows. The panel follows until it rests, or
+    /// until the pointer is on its way to the panel: nothing moves under it then.
     private func settle(on screen: NSScreen?) {
         settling?.cancel()
         settling = Task { [weak self] in
@@ -120,6 +121,7 @@ final class DockPreview {
                 try? await Task.sleep(for: .milliseconds(110))
                 guard let self, !Task.isCancelled, self.isVisible, var item = self.shown,
                       let frame = DockWatcher.frame(of: item.handle.element) else { return }
+                guard frame.insetBy(dx: -4, dy: -4).contains(NSEvent.mouseLocation) else { return }
                 if abs(frame.midX - item.frame.midX) < 1.5, abs(frame.maxY - item.frame.maxY) < 1.5 { continue }
                 item.frame = frame
                 self.shown = item
@@ -138,7 +140,7 @@ final class DockPreview {
 
     /// Which side of the screen the Dock is on, from its own setting. An icon near a corner is close to two
     /// edges, so its position alone cannot say.
-    private static func edge(of item: DockItem, on screen: NSScreen?) -> PreviewModel.Edge {
+    private static var dockEdge: PreviewModel.Edge {
         switch CFPreferencesCopyAppValue("orientation" as CFString, "com.apple.dock" as CFString) as? String {
         case "left": .left
         case "right": .right
