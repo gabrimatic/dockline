@@ -27,10 +27,14 @@ final class WelcomeWindow: NSObject, NSWindowDelegate {
     func windowWillClose(_ notification: Notification) {
         guard let closing = notification.object as? NSWindow, closing === window else { return }
         window = nil
-        LoginItem.shared.applyFirstChoice()
-        Shell.host?.onboardingDone = true
-        Shell.host?.welcomeFinished()
         AppWindows.release(closing)
+        // On the next turn, which never comes when the app is quitting: a first run that was cut short is
+        // not finished, and shows again.
+        DispatchQueue.main.async {
+            LoginItem.shared.applyFirstChoice()
+            Shell.host?.onboardingDone = true
+            Shell.host?.welcomeFinished()
+        }
     }
 }
 

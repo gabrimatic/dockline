@@ -18,26 +18,36 @@ enum Relocate {
         alert.addButton(withTitle: "Move to Applications")
         alert.addButton(withTitle: "Not Now")
         NSApp.setActivationPolicy(.regular)
-        NSApp.activate(ignoringOtherApps: true)
+        // The launch is still under way here, and macOS gives the front to nobody until it is done. The
+        // question comes forward once it is up.
+        let forward = Timer(timeInterval: 0.25, repeats: true) { _ in
+            MainActor.assumeIsolated {
+                guard !NSApp.isActive || !alert.window.isKeyWindow else { return }
+                NSApp.activate(ignoringOtherApps: true)
+                alert.window.orderFrontRegardless()
+                alert.window.makeKey()
+            }
+        }
+        RunLoop.main.add(forward, forMode: .modalPanel)
+        DispatchQueue.main.asyncAfter(deadline: .now() + 3) { forward.invalidate() }
         let move = alert.runModal() == .alertFirstButtonReturn
+        forward.invalidate()
         NSApp.setActivationPolicy(.accessory)
         guard move else { return false }
         do {
-            let target = try install(from: here)
-            let configuration = NSWorkspace.OpenConfiguration()
-            configuration.createsNewApplicationInstance = true
-            configuration.arguments = ["--restarted"]
-            NSWorkspace.shared.openApplication(at: target, configuration: configuration) { _, _ in
-                Task { @MainActor in NSApp.terminate(nil) }
-            }
+            Launch.carryOn(from: try install(from: here)) { apologize($0) }
             return true
         } catch {
-            let failed = NSAlert(error: error)
-            failed.messageText = "\(AppFacts.name) could not be moved"
-            failed.informativeText = "Drag it to the Applications folder in Finder, then open it from there. (\(error.localizedDescription))"
-            failed.runModal()
+            apologize(error)
             return false
         }
+    }
+
+    private static func apologize(_ error: Error) {
+        let alert = NSAlert(error: error)
+        alert.messageText = "\(AppFacts.name) could not be moved"
+        alert.informativeText = "Drag it to the Applications folder in Finder, then open it from there. (\(error.localizedDescription))"
+        alert.runModal()
     }
 
     /// Copies next to the target first and swaps, so a failed copy never replaces a good one.

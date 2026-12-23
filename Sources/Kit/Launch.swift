@@ -44,13 +44,22 @@ enum Launch {
         }
     }
 
-    static func restart() {
+    static func restart() { carryOn(from: Bundle.main.bundleURL) }
+
+    /// Starts the app at `url` and ends this copy. The new one waits for this one to go before it does
+    /// anything, so macOS reports it as started only after that: this copy must not wait for the report.
+    static func carryOn(from url: URL, failed: (@MainActor (Error) -> Void)? = nil) {
         let configuration = NSWorkspace.OpenConfiguration()
         configuration.createsNewApplicationInstance = true
         configuration.arguments = [restartArgument]
-        NSWorkspace.shared.openApplication(at: Bundle.main.bundleURL, configuration: configuration) { _, error in
-            guard error == nil else { return }
-            Task { @MainActor in NSApp.terminate(nil) }
+        let leaving = Task { @MainActor in
+            try? await Task.sleep(for: .milliseconds(700))
+            if !Task.isCancelled { NSApp.terminate(nil) }
+        }
+        NSWorkspace.shared.openApplication(at: url, configuration: configuration) { _, error in
+            guard let error else { return }
+            leaving.cancel()
+            Task { @MainActor in failed?(error) }
         }
     }
 
