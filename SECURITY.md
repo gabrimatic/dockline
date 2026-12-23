@@ -11,8 +11,8 @@
 
 | Permission | Why | Scope |
 |------------|-----|-------|
-| **Accessibility** | See the Dock icon under the pointer, list windows and act on them | This Mac |
-| **Screen Recording** | Take pictures of your windows | One window at a time, kept in memory |
+| **System & App Protection Override** (full Accessibility access) | See the Dock icon under the pointer, list windows and act on them | This Mac |
+| **Screen & System Audio Recording** | Take pictures of your windows | One window at a time, kept in memory |
 
 No other permission is requested: no Input Monitoring, Full Disk Access, camera, microphone, contacts or location.
 
@@ -37,16 +37,17 @@ No other permission is requested: no Input Monitoring, Full Disk Access, camera,
 |----------|-------------|-------|
 | Window titles and pictures | Untrusted input | Shown as text and images only; never parsed, executed or logged |
 | Dockline app | Trusted | Built from this repository |
-| Release downloads | Ad hoc signed | Not notarized; checksums are in `SHA256SUMS.txt` on each release page, and `install.sh` verifies them |
+| Release downloads | Signed with the project's own certificate | Self-signed and not notarized. Checksums are in `SHA256SUMS.txt` on each release page, and `install.sh` verifies both |
 
 ## Verifying a Download
 
 ```bash
 shasum -a 256 -c SHA256SUMS.txt --ignore-missing
 codesign --verify --strict --verbose=2 /Applications/Dockline.app
+codesign --verify -R='identifier "info.gabrimatic.dockline" and certificate leaf = H"af886396ab83ddd65e76624977d031066311e58b"' /Applications/Dockline.app
 ```
 
-`install.sh` runs the same checks before it installs anything.
+The last line passes only for a build signed with this project's release certificate, which every release from 1.1.0 on carries. `install.sh` runs the same checks before it installs anything.
 
 ## Supported Versions
 

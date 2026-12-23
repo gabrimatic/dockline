@@ -75,8 +75,8 @@ footer a{text-underline-offset:3px}
 <article><h3>Dock previews</h3><p>Rest the pointer on a Dock icon and a glass panel shows every window of that app.</p></article>
 <article><h3>Sharp with Stage Manager</h3><p>Dockline keeps a picture of each window while it is in front, so parked windows stay sharp.</p></article>
 <article><h3>Live cards</h3><p>A window on screen at full size stays up to date while its card is open.</p></article>
-<article><h3>Window switcher</h3><p>Hold Option and press Tab to move through every window, most recent first.</p></article>
-<article><h3>Actions on the card</h3><p>Close, minimize or full screen from the card, and hide or quit the app.</p></article>
+<article><h3>Window switcher</h3><p>Hold Option and press Tab to move through every window, most recent first. Close, minimize, hide or quit without leaving it.</p></article>
+<article><h3>The one window you chose</h3><p>A click brings exactly that window forward, from the strip, the Dock or another Space. Cards also close, minimize and go full screen.</p></article>
 <article><h3>Pause</h3><p>From the menu bar, Settings, Control Center, Shortcuts, or with a Focus filter.</p></article>
 </div>
 </section>
@@ -84,11 +84,11 @@ footer a{text-underline-offset:3px}
 <h2>Install</h2>
 <p class="lead">Free and open source, for macOS 26 or later on Apple silicon.</p>
 <pre><code>curl -fsSL https://raw.githubusercontent.com/gabrimatic/dockline/main/install.sh | bash</code></pre>
-<p class="note">It checks the download's SHA-256 before it installs anything. Or <a href="https://github.com/gabrimatic/dockline/releases/latest">download the disk image</a> and see <a href="https://github.com/gabrimatic/dockline#first-open">First Open</a>: release builds are signed ad hoc, not notarized.</p>
+<p class="note">It checks the download's SHA-256 before it installs anything. Or <a href="https://github.com/gabrimatic/dockline/releases/latest">download the disk image</a> and see <a href="https://github.com/gabrimatic/dockline#first-open">First Open</a>: releases carry the project's own signature, not Apple's, so macOS asks you to confirm the first open. Updates keep their permissions.</p>
 </section>
 <section>
 <h2>Privacy</h2>
-<p class="lead">Dockline makes no network requests. Pictures stay in memory and never reach the disk, and password managers are never captured. It needs Accessibility and Screen Recording.</p>
+<p class="lead">Dockline makes no network requests. Pictures stay in memory and never reach the disk, and password managers are never captured. It needs full Accessibility access, which macOS 27.3 calls System &amp; App Protection Override, and Screen Recording, and its welcome window shows how to allow each.</p>
 </section>
 </main>
 <footer>
