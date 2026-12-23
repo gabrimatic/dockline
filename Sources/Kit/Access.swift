@@ -265,8 +265,9 @@ final class AccessCenter {
 
     /// Every permission the app cannot do its work without.
     var ready: Bool { items.allSatisfy { $0.isAllowed || $0.optional } }
-    /// The next one to allow: the one button that is the accent on its surface.
-    var next: AccessItem? { items.first { !$0.isAllowed && !$0.optional } ?? items.first { !$0.isAllowed } }
+    /// The next one the app needs: the one button that is the accent on its surface. An optional one stays
+    /// quiet, since the way on is already open.
+    var next: AccessItem? { items.first { !$0.isAllowed && !$0.optional } }
 
     subscript(id: String) -> AccessItem? { items.first { $0.id == id } }
 
