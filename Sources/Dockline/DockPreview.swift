@@ -71,8 +71,9 @@ final class DockPreview {
             return
         }
         let pid = app.processIdentifier
-        let windows = await Task.detached(priority: .userInitiated) { WindowIndex.windows(of: pid) }.value
-        guard refreshing || (!Task.isCancelled && self.item == item) else { return }
+        let windows = await WindowIndex.find(pid)
+        // While the windows were read the pointer may have moved on, or the panel may have closed.
+        guard refreshing ? (isVisible && shown == item) : (!Task.isCancelled && self.item == item) else { return }
         self.app = app
         let moving = isVisible && shown != item
         shown = item

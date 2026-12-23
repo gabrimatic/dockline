@@ -41,6 +41,8 @@ final class WelcomeWindow: NSObject, NSWindowDelegate {
 struct WelcomeView: View {
     static let width: CGFloat = 480
     static let sceneHeight: CGFloat = 176
+    /// On a display with little height, such as one set to larger text, the steps matter more.
+    private static var hasRoomForScene: Bool { (NSScreen.main?.visibleFrame.height ?? 900) >= 760 }
     let done: @MainActor () -> Void
     private var center = AccessCenter.shared
 
@@ -48,7 +50,7 @@ struct WelcomeView: View {
 
     var body: some View {
         VStack(spacing: 0) {
-            if let scene = Shell.host?.welcomeScene {
+            if Self.hasRoomForScene, let scene = Shell.host?.welcomeScene {
                 scene
                     .frame(width: Self.width, height: Self.sceneHeight)
                     .background(Look.surface)

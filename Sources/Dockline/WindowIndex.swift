@@ -46,7 +46,14 @@ enum WindowIndex {
         return AXValueGetValue(unsafeDowncast(raw, to: AXValue.self), .cgSize, &size) ? size : nil
     }
 
-    /// Runs off the main thread: a busy app can take its timeout to answer.
+    /// The windows of one app, asked off the main thread, since a busy app can take its timeout to answer.
+    /// Dockline's own are asked on it: macOS answers a question about this process on the spot, and AppKit
+    /// may only be asked there.
+    static func find(_ pid: pid_t, server: [WindowServer.Entry]? = nil) async -> [FoundWindow] {
+        if pid == getpid() { return await MainActor.run { windows(of: pid, server: server) } }
+        return await Task.detached(priority: .userInitiated) { windows(of: pid, server: server) }.value
+    }
+
     static func windows(of pid: pid_t, server: [WindowServer.Entry]? = nil) -> [FoundWindow] {
         let app = AXUIElementCreateApplication(pid)
         AXUIElementSetMessagingTimeout(app, 0.25)
@@ -89,7 +96,7 @@ enum WindowIndex {
             for (index, pid) in pids.enumerated() {
                 // An app the server lists no window for has none.
                 guard let own = server[pid], own.contains(where: { $0.bounds.width >= minimumSide && $0.bounds.height >= 40 }) else { continue }
-                group.addTask(priority: .userInitiated) { (index, windows(of: pid, server: own)) }
+                group.addTask(priority: .userInitiated) { (index, await find(pid, server: own)) }
             }
             var all: [(Int, [FoundWindow])] = []
             for await found in group { all.append(found) }

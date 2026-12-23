@@ -75,16 +75,26 @@ final class AppWindows {
         }
     }
 
+    /// Brings back whatever window the user had, from behind other apps or out of the Dock. False when none is open.
+    func presentFront() -> Bool {
+        let front = NSApp.orderedWindows.first { window in open.contains { $0 === window } } ?? open.last
+        guard let front else { return false }
+        present(front)
+        return true
+    }
+
     // MARK: Beside System Settings
 
     private static let systemSettings = "com.apple.systempreferences"
-    static var systemSettingsIsOpen: Bool { frontWindow(of: systemSettings) != nil }
+    static var systemSettingsIsFront: Bool { NSWorkspace.shared.frontmostApplication?.bundleIdentifier == systemSettings }
     private var guided: (window: NSWindow, level: NSWindow.Level, behavior: NSWindow.CollectionBehavior)?
 
     /// While the user flips a switch in System Settings, keeps this app's window in view beside it, so the
     /// steps stay readable and the check mark is seen the moment it lands. `finished` says when it is over.
     func guide(until finished: @escaping @MainActor () -> Bool) {
-        guard guiding == nil, let window = open.last(where: { $0.isVisible }) else { return }
+        // One guide at a time: a new question takes over from an earlier one.
+        stopGuiding()
+        guard let window = NSApp.orderedWindows.first(where: { window in window.isVisible && open.contains { $0 === window } }) else { return }
         guided = (window, window.level, window.collectionBehavior)
         window.level = .floating
         // In Stage Manager a window of an app that is not in front goes to the strip; this one stays.
@@ -94,7 +104,9 @@ final class AppWindows {
             // Long enough to find the switch and sign in; after that the window is an ordinary one again.
             for _ in 0..<1_000 {
                 try? await Task.sleep(for: .milliseconds(300))
-                guard !Task.isCancelled, let self, let window, window.isVisible else { return }
+                guard !Task.isCancelled, let self else { return }
+                // Closed, minimized or hidden meanwhile: it is an ordinary window again.
+                guard let window, window.isVisible else { return self.stopGuiding() }
                 if finished() { break }
                 if let settingsFrame = Self.frontWindow(of: Self.systemSettings) {
                     sawSettings = true
@@ -192,6 +204,8 @@ final class AppWindows {
     /// puts the focus ring on the first control as the window becomes key, and Space would then flip a
     /// setting nobody chose. Tab still starts from the first control.
     static func clearInitialFocus(_ window: NSWindow) {
+        // Someone moving with the keyboard keeps their place.
+        guard NSApp.currentEvent?.type != .keyDown else { return }
         for delay in [0.0, 0.12, 0.35] {
             DispatchQueue.main.asyncAfter(deadline: .now() + delay) { [weak window] in
                 guard let window, window.isVisible, window.firstResponder !== window, !(window.firstResponder is NSText) else { return }

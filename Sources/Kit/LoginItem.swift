@@ -12,7 +12,9 @@ final class LoginItem {
 
     /// The switch before the first run is finished: on, and nothing is registered until the user is done.
     private var firstChoice: Bool?
-    var isOn: Bool { firstChoice ?? (status == .enabled) }
+    /// Counts every try, so a switch macOS turned down goes back to the truth.
+    private var tries = 0
+    var isOn: Bool { _ = tries; return firstChoice ?? (status == .enabled) }
     /// Registered, but switched off in System Settings, so only the user can bring it back there.
     var needsApproval: Bool { status == .requiresApproval }
 
@@ -28,6 +30,7 @@ final class LoginItem {
 
     func set(_ on: Bool) {
         if firstChoice != nil { firstChoice = on; return }
+        defer { tries += 1 }
         problem = nil
         do {
             if on { try SMAppService.mainApp.register() } else { try SMAppService.mainApp.unregister() }

@@ -16,9 +16,13 @@ final class FrontWatcher {
     private var distributedTokens: [NSObjectProtocol] = []
     private var observer: AXObserver?
     private var observedPID: pid_t = 0
+    /// The app in front is telling us when its front window changes.
+    private var observing = false
     private var timer: Timer?
     private var settling: Task<Void, Never>?
-    private var locked = false
+    /// Why nobody can see the windows now. Each reason ends on its own: a display can wake to a locked screen.
+    private enum Away: Hashable { case displayAsleep, otherUser, screenLocked }
+    private var away: Set<Away> = []
     /// Window ids, most recently used first.
     private(set) var recent: [CGWindowID] = []
     private let ownPID = ProcessInfo.processInfo.processIdentifier
@@ -27,27 +31,25 @@ final class FrontWatcher {
     func start() {
         guard !running else { return }
         running = true
+        // Nothing was heard while this was stopped, so the state is read, not remembered.
+        away = Self.screenIsLocked ? [.screenLocked] : []
         let center = NSWorkspace.shared.notificationCenter
         tokens.append(center.addObserver(forName: NSWorkspace.didActivateApplicationNotification, object: nil, queue: .main) { [weak self] note in
             let pid = (note.userInfo?[NSWorkspace.applicationUserInfoKey] as? NSRunningApplication)?.processIdentifier
             MainActor.assumeIsolated { self?.frontChanged(pid) }
         })
-        for (name, away) in [(NSWorkspace.screensDidSleepNotification, true), (NSWorkspace.sessionDidResignActiveNotification, true),
-                             (NSWorkspace.screensDidWakeNotification, false), (NSWorkspace.sessionDidBecomeActiveNotification, false)] {
+        for (name, reason, begins) in [(NSWorkspace.screensDidSleepNotification, Away.displayAsleep, true),
+                                       (NSWorkspace.screensDidWakeNotification, .displayAsleep, false),
+                                       (NSWorkspace.sessionDidResignActiveNotification, .otherUser, true),
+                                       (NSWorkspace.sessionDidBecomeActiveNotification, .otherUser, false)] {
             tokens.append(center.addObserver(forName: name, object: nil, queue: .main) { [weak self] _ in
-                MainActor.assumeIsolated {
-                    self?.locked = away
-                    if !away { self?.look() }
-                }
+                MainActor.assumeIsolated { self?.set(reason, begins) }
             })
         }
         let distributed = DistributedNotificationCenter.default()
-        for (name, away) in [("com.apple.screenIsLocked", true), ("com.apple.screenIsUnlocked", false)] {
+        for (name, begins) in [("com.apple.screenIsLocked", true), ("com.apple.screenIsUnlocked", false)] {
             distributedTokens.append(distributed.addObserver(forName: NSNotification.Name(name), object: nil, queue: .main) { [weak self] _ in
-                MainActor.assumeIsolated {
-                    self?.locked = away
-                    if !away { self?.look() }
-                }
+                MainActor.assumeIsolated { self?.set(.screenLocked, begins) }
             })
         }
         let timer = Timer(timeInterval: Self.refresh, repeats: true) { [weak self] _ in
@@ -72,6 +74,15 @@ final class FrontWatcher {
         detach()
     }
 
+    private static var screenIsLocked: Bool {
+        (CGSessionCopyCurrentDictionary() as? [String: Any])?["CGSSessionScreenIsLocked"] as? Bool ?? false
+    }
+
+    private func set(_ reason: Away, _ begins: Bool) {
+        if begins { away.insert(reason) } else { away.remove(reason) }
+        if away.isEmpty { look() }
+    }
+
     private func frontChanged(_ pid: pid_t?) {
         guard let pid, pid != ownPID else { return }
         if pid != observedPID { attach(pid) }
@@ -89,9 +100,14 @@ final class FrontWatcher {
         guard AXObserverCreate(pid, callback, &created) == .success, let created else { return }
         let app = AXUIElementCreateApplication(pid)
         let refcon = Unmanaged.passUnretained(self).toOpaque()
+        AXUIElementSetMessagingTimeout(app, 0.25)
+        var heard = true
         for name in [kAXFocusedWindowChangedNotification, kAXMainWindowChangedNotification] {
-            AXObserverAddNotification(created, app, name as CFString, refcon)
+            let result = AXObserverAddNotification(created, app, name as CFString, refcon)
+            if result != .success, result != .notificationAlreadyRegistered { heard = false; break }
         }
+        // An app that is still starting may not answer yet: the timer tries again.
+        observing = heard
         CFRunLoopAddSource(CFRunLoopGetMain(), AXObserverGetRunLoopSource(created), .defaultMode)
         observer = created
         observedPID = pid
@@ -104,13 +120,14 @@ final class FrontWatcher {
     }
 
     private func tick() {
-        guard !locked, CGEventSource.secondsSinceLastEventType(.combinedSessionState, eventType: CGEventType(rawValue: ~0)!) < Self.idle else { return }
+        guard away.isEmpty, CGEventSource.secondsSinceLastEventType(.combinedSessionState, eventType: CGEventType(rawValue: ~0)!) < Self.idle else { return }
+        if !observing, observedPID != 0 { attach(observedPID) }
         Task { await keepFront() }
     }
 
     /// The front window changed: wait for Stage Manager, then take its picture.
     private func look() {
-        guard !locked else { return }
+        guard away.isEmpty else { return }
         settling?.cancel()
         settling = Task { [weak self] in
             try? await Task.sleep(for: Self.settle)

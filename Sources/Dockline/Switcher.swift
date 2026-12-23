@@ -70,6 +70,7 @@ final class Switcher {
         } else if opening {
             pendingSteps += backward ? -1 : 1
         } else {
+            opening = true
             Task { await open(backward: backward) }
         }
     }
@@ -87,7 +88,6 @@ final class Switcher {
     }
 
     private func open(backward: Bool) async {
-        opening = true
         pendingSteps = 0
         defer { opening = false }
         let (cards, apps) = await readWindows()
@@ -113,6 +113,7 @@ final class Switcher {
         installHosting()
         place()
         panel.allowsKey = true
+        panel.ignoresMouseEvents = false
         panel.makeKeyAndOrderFront(nil)
         panel.orderFrontRegardless()
         isOpen = true

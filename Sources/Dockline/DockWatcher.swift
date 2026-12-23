@@ -21,23 +21,34 @@ final class DockWatcher {
     var onHover: ((DockItem?) -> Void)?
     private var observer: AXObserver?
     private var dockPID: pid_t = 0
-    private var token: NSObjectProtocol?
+    /// macOS announces no launch of an app without a Dock icon, and the Dock is one, so the list of running
+    /// apps is watched for it.
+    private var running: NSKeyValueObservation?
+    private var retry: Task<Void, Never>?
     private var list: AXUIElement?
 
     func start() {
-        guard token == nil else { return }
-        token = NSWorkspace.shared.notificationCenter.addObserver(forName: NSWorkspace.didLaunchApplicationNotification, object: nil, queue: .main) { [weak self] note in
-            let bundle = (note.userInfo?[NSWorkspace.applicationUserInfoKey] as? NSRunningApplication)?.bundleIdentifier
-            // The Dock restarts after a settings change or a crash.
-            if bundle == "com.apple.dock" { MainActor.assumeIsolated { self?.attach() } }
+        guard running == nil else { return }
+        running = NSWorkspace.shared.observe(\.runningApplications, options: []) { [weak self] _, _ in
+            Task { @MainActor in
+                guard let self, self.running != nil else { return }
+                // The Dock restarts after a settings change or a crash.
+                let pid = Self.dock?.processIdentifier
+                if let pid, pid != self.dockPID { self.attach() }
+            }
         }
         attach()
     }
 
     func stop() {
-        if let token { NSWorkspace.shared.notificationCenter.removeObserver(token) }
-        token = nil
+        running?.invalidate()
+        running = nil
+        retry?.cancel()
         detach()
+    }
+
+    private static var dock: NSRunningApplication? {
+        NSRunningApplication.runningApplications(withBundleIdentifier: "com.apple.dock").first { !$0.isTerminated }
     }
 
     private func detach() {
@@ -47,16 +58,29 @@ final class DockWatcher {
         dockPID = 0
     }
 
+    /// Attaches, and tries again for a while when the Dock is not answering yet, as at login.
     private func attach() {
+        retry?.cancel()
+        guard !attachNow() else { return }
+        retry = Task { [weak self] in
+            for _ in 0..<15 {
+                try? await Task.sleep(for: .seconds(1))
+                guard let self, !Task.isCancelled else { return }
+                if self.attachNow() { return }
+            }
+        }
+    }
+
+    private func attachNow() -> Bool {
         detach()
-        guard let dock = NSRunningApplication.runningApplications(withBundleIdentifier: "com.apple.dock").first else { return }
+        guard let dock = Self.dock else { return false }
         let pid = dock.processIdentifier
         let app = AXUIElementCreateApplication(pid)
         var children: CFTypeRef?
         guard AXUIElementCopyAttributeValue(app, kAXChildrenAttribute as CFString, &children) == .success,
               let first = (children as? [AXUIElement])?.first else {
             log.info("the Dock is not answering yet")
-            return
+            return false
         }
         var created: AXObserver?
         let callback: AXObserverCallback = { _, element, _, refcon in
@@ -65,14 +89,15 @@ final class DockWatcher {
             nonisolated(unsafe) let element = element
             MainActor.assumeIsolated { watcher.selectionChanged(element) }
         }
-        guard AXObserverCreate(pid, callback, &created) == .success, let created else { return }
+        guard AXObserverCreate(pid, callback, &created) == .success, let created else { return false }
         let refcon = Unmanaged.passUnretained(self).toOpaque()
-        guard AXObserverAddNotification(created, first, kAXSelectedChildrenChangedNotification as CFString, refcon) == .success else { return }
+        guard AXObserverAddNotification(created, first, kAXSelectedChildrenChangedNotification as CFString, refcon) == .success else { return false }
         CFRunLoopAddSource(CFRunLoopGetMain(), AXObserverGetRunLoopSource(created), .defaultMode)
         observer = created
         list = first
         dockPID = pid
         log.info("watching the Dock")
+        return true
     }
 
     private func selectionChanged(_ element: AXUIElement) {

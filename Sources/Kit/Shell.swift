@@ -1,4 +1,5 @@
 import AppKit
+import ApplicationServices
 import SwiftUI
 
 /// What an app tells the shared windows and menus about itself. The app delegate adopts it.
@@ -52,6 +53,8 @@ enum Shell {
     static func start(_ host: ShellHost, access: [AccessItem]) {
         self.host = host
         NSWindow.allowsAutomaticWindowTabbing = false
+        // No question to another app through Accessibility may hold this one up for long.
+        AXUIElementSetMessagingTimeout(AXUIElementCreateSystemWide(), 0.5)
         Launch.quitOnTerminate()
         Launch.returnMemorySoon()
         MainMenu.install()
@@ -74,6 +77,8 @@ enum Shell {
     /// menu bar icon switched off.
     static func reopen() {
         guard let host, !Launch.reopenedByIntentService else { return }
+        // A click on the Dock icon arrives here too, with a window already open.
+        if AppWindows.shared.presentFront() { return }
         if host.onboardingDone { SettingsWindow.shared.show() } else { WelcomeWindow.shared.show() }
     }
 

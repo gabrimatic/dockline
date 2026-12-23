@@ -24,13 +24,13 @@ Window previews for the macOS Dock and a window switcher, in Liquid Glass. Free,
 ## The sharp copy
 
 4. A window's picture is taken at full size, never while parked, minimized or on another Space, so a good picture is never replaced by a worse one.
-5. Taken 650 ms after a window comes to the front, and every 6 seconds while it is in front and input arrived in the last 20 seconds. Never while the display sleeps or the session is locked.
+5. Taken 650 ms after a window comes to the front, and every 6 seconds while it is in front and input arrived in the last 20 seconds. Never while the display sleeps, the screen is locked or another user is in front, each of which ends on its own.
 6. HEIC in memory, which keeps a window's transparent corners. Longest side 1000 pixels, 24 MB in all, oldest used dropped first. A closed window's picture is dropped. Nothing reaches the disk.
 7. Keychain Access, Passwords, 1Password and Bitwarden are never captured.
 
 ## Dock previews
 
-8. The Dock's selected-children notification says which icon the pointer is on. Hover needs no input monitoring.
+8. The Dock's selected-children notification says which icon the pointer is on. Hover needs no input monitoring. Dockline follows the Dock through a restart.
 9. The panel appears after the chosen delay (50, 180 or 450 ms), moves to a neighboring icon after 130 ms, and stays for as long as the pointer is on it, with 320 ms to cross from the icon. Passing an app that is not running does not close it.
 10. It sits on the Dock's inner side (read from the Dock's own setting), centered on the icon, fully on screen, sized after layout, and covers the Dock's name label. It follows a magnified icon until it rests, glides from one icon to the next, and fades out when it goes. It takes no focus. Cards wrap to the screen's width, follow each window's shape, and shrink together until all of them fit. A refresh never moves the panel.
 11. A card with no picture shows the app's icon and the window's title. It is never empty and never a stretched thumbnail.
@@ -57,6 +57,6 @@ Window previews for the macOS Dock and a window switcher, in Liquid Glass. Free,
     - A permission that needs a restart offers Restart Dockline, and the window you were in comes back after it.
 22. The welcome window shows a live drawing, both permissions and the Launch at login switch. Its button, Esc and the close button end it the same way, and it never returns on its own. A later launch with a permission missing opens Settings > Permissions.
 23. Launch at login starts on. It is registered when the welcome window closes, never before. The welcome window and Settings show the real state, and say so when it was switched off in System Settings.
-24. A second launch, or opening the app from Finder, Spotlight or its Dock icon, shows the welcome window until it is finished, and Settings after that. SIGTERM is a normal quit.
-25. Opened from a disk image, Downloads or the Desktop, Dockline offers to move itself to Applications first.
+24. Opening the app again, from Finder, Spotlight or its Dock icon, brings back the window that is open. With none open it shows the welcome window until that is finished, and Settings after that. A second launch hands over to the running copy; a newer version takes its place. SIGTERM is a normal quit.
+25. Opened from a disk image, Downloads or the Desktop, Dockline offers to move itself to Applications first, once per place. It replaces only an older copy of itself, which goes to the Trash.
 26. Releases are signed with the project's own certificate, the same one every time, so an update keeps its permissions. install.sh and scripts/package.sh check for it.

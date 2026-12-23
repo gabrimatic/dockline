@@ -136,6 +136,8 @@ final class AccessItem: Identifiable {
         let now = answer()
         if now == .allowed { return live?() ?? true ? .allowed : .restart }
         if now == .partial { return .partial }
+        // Asked on the spot and answered no: there is nothing left to wait for.
+        if now == .refused, !isInList { return .refused }
         if let waitingSince, Date.now.timeIntervalSince(waitingSince) < Self.waitLimit { return .waiting }
         return now == .refused ? .refused : .ask
     }
@@ -232,13 +234,15 @@ enum SystemPrompt {
     private static let owners: Set<String> = ["universalAccessAuthWarn", "UserNotificationCenter", "UniversalAccessControl",
                                               "CoreServicesUIAgent", "SecurityAgent"]
 
-    static var isShowing: Bool {
-        guard let windows = CGWindowListCopyWindowInfo([.optionOnScreenOnly], kCGNullWindowID) as? [[String: Any]] else { return false }
-        return windows.contains { window in
-            guard let owner = window[kCGWindowOwnerName as String] as? String, owners.contains(owner) else { return false }
+    /// The prompts on screen now. Another app's can be among them, so compare with what was there before.
+    static var windows: Set<CGWindowID> {
+        guard let list = CGWindowListCopyWindowInfo([.optionOnScreenOnly], kCGNullWindowID) as? [[String: Any]] else { return [] }
+        return Set(list.compactMap { window in
+            guard let owner = window[kCGWindowOwnerName as String] as? String, owners.contains(owner) else { return nil }
             let bounds = (window[kCGWindowBounds as String] as? NSDictionary).flatMap { CGRect(dictionaryRepresentation: $0) } ?? .zero
-            return window[kCGWindowAlpha as String] as? Double ?? 1 > 0 && bounds.width > 80 && bounds.height > 40
-        }
+            guard window[kCGWindowAlpha as String] as? Double ?? 1 > 0, bounds.width > 80, bounds.height > 40 else { return nil }
+            return window[kCGWindowNumber as String] as? CGWindowID
+        })
     }
 }
 
@@ -299,25 +303,27 @@ final class AccessCenter {
         Task {
             // One at a time: an earlier one that is still waiting is given up.
             for other in items where other.id != item.id { other.stopWaiting() }
+            let earlier = SystemPrompt.windows
             await item.ask()
             if item.isAllowed { onChange?(); return }
             look()
             guard item.isInList else { return }
             // macOS shows its prompt within a moment. When it does not, System Settings is the way.
-            var prompted = false
+            var prompt: Set<CGWindowID> = []
             if !item.silent {
-                for _ in 0..<8 where !prompted {
+                for _ in 0..<8 where prompt.isEmpty {
                     try? await Task.sleep(for: .milliseconds(200))
-                    prompted = SystemPrompt.isShowing
+                    prompt = SystemPrompt.windows.subtracting(earlier)
                 }
             }
-            if !prompted, !item.isAllowed { item.openPane() }
+            guard item.isWaiting else { return }
+            if prompt.isEmpty { item.openPane() }
             stayBeside(item)
-            guard prompted else { return }
-            while SystemPrompt.isShowing { try? await Task.sleep(for: .milliseconds(300)) }
-            // "Open System Settings" brings it up within a moment. Without it the answer was no.
+            guard !prompt.isEmpty else { return }
+            while item.isWaiting, !prompt.isDisjoint(with: SystemPrompt.windows) { try? await Task.sleep(for: .milliseconds(300)) }
+            // "Open System Settings" brings it forward within a moment. Without that the answer was no.
             try? await Task.sleep(for: .seconds(2))
-            if !item.isAllowed, !AppWindows.systemSettingsIsOpen {
+            if item.isWaiting, !AppWindows.systemSettingsIsFront {
                 AppWindows.shared.stopGuiding()
                 item.stopWaiting()
             }
@@ -350,11 +356,13 @@ final class AccessCenter {
     private func look() {
         guard looking == nil else { return }
         looking = Task { @MainActor [weak self] in
-            while let self, !Task.isCancelled, self.viewers > 0 || self.items.contains(where: \.isWaiting) {
+            // SwiftUI does not always say that a list went with its window, so the windows are asked too.
+            while let self, !Task.isCancelled, (self.viewers > 0 && AppWindows.shared.anyOpen) || self.items.contains(where: \.isWaiting) {
                 try? await Task.sleep(for: .milliseconds(700))
                 self.refresh()
             }
             self?.looking = nil
+            if !AppWindows.shared.anyOpen { self?.viewers = 0 }
         }
     }
 
